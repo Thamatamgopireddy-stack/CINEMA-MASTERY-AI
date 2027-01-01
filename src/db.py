@@ -1,4 +1,6 @@
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
@@ -6,10 +8,21 @@ CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     source_language TEXT NOT NULL DEFAULT 'Mixed',
+    output_language TEXT NOT NULL DEFAULT 'Telugu',
     original_story TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'draft',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS project_source_files (
+    project_id INTEGER PRIMARY KEY,
+    file_name TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    content BLOB NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS story_items (
@@ -68,6 +81,50 @@ CREATE TABLE IF NOT EXISTS project_stages (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(project_id, stage_number),
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_stage_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stage_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    stage_name TEXT NOT NULL,
+    content_markdown TEXT NOT NULL,
+    approval_status TEXT NOT NULL,
+    captured_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(stage_id, revision),
+    FOREIGN KEY(stage_id) REFERENCES project_stages(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_directions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    content_json TEXT NOT NULL,
+    approval_status TEXT NOT NULL DEFAULT 'DRAFT',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(project_id, revision),
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_archives (
+    project_id INTEGER PRIMARY KEY,
+    previous_status TEXT NOT NULL,
+    archived_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS project_reference_images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    file_name TEXT NOT NULL,
+    media_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    image_data BLOB NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(project_id, sha256),
     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 
@@ -172,23 +229,38 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.initialize()
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.path)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys = ON")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def initialize(self) -> None:
         with self.connect() as connection:
             connection.executescript(SCHEMA)
+            self._ensure_project_columns(connection)
             self._ensure_document_columns(connection)
             self._ensure_storyboard_columns(connection)
 
     @staticmethod
+    def _ensure_project_columns(connection: sqlite3.Connection) -> None:
+        columns = {
+            row["name"] for row in connection.execute("PRAGMA table_info(projects)").fetchall()
+        }
+        if "output_language" not in columns:
+            connection.execute(
+                "ALTER TABLE projects ADD COLUMN output_language TEXT NOT NULL DEFAULT 'Telugu'"
+            )
+
+    @staticmethod
     def _ensure_document_columns(connection: sqlite3.Connection) -> None:
         columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(documents)").fetchall()
+            row["name"] for row in connection.execute("PRAGMA table_info(documents)").fetchall()
         }
         migrations = {
             "publication_year": "ALTER TABLE documents ADD COLUMN publication_year INTEGER",
@@ -197,20 +269,16 @@ class Database:
             "file_path": "ALTER TABLE documents ADD COLUMN file_path TEXT",
             "import_date": "ALTER TABLE documents ADD COLUMN import_date TEXT",
             "processing_status": (
-                "ALTER TABLE documents ADD COLUMN processing_status "
-                "TEXT NOT NULL DEFAULT 'PENDING'"
+                "ALTER TABLE documents ADD COLUMN processing_status TEXT NOT NULL DEFAULT 'PENDING'"
             ),
             "ocr_required": (
-                "ALTER TABLE documents ADD COLUMN ocr_required "
-                "INTEGER NOT NULL DEFAULT 0"
+                "ALTER TABLE documents ADD COLUMN ocr_required INTEGER NOT NULL DEFAULT 0"
             ),
             "chapter_headings": (
-                "ALTER TABLE documents ADD COLUMN chapter_headings "
-                "TEXT NOT NULL DEFAULT '[]'"
+                "ALTER TABLE documents ADD COLUMN chapter_headings TEXT NOT NULL DEFAULT '[]'"
             ),
             "extraction_problems": (
-                "ALTER TABLE documents ADD COLUMN extraction_problems "
-                "TEXT NOT NULL DEFAULT '[]'"
+                "ALTER TABLE documents ADD COLUMN extraction_problems TEXT NOT NULL DEFAULT '[]'"
             ),
         }
         for name, statement in migrations.items():
@@ -225,44 +293,35 @@ class Database:
         }
         migrations = {
             "panel_number": (
-                "ALTER TABLE storyboard_frames ADD COLUMN panel_number "
-                "INTEGER NOT NULL DEFAULT 1"
+                "ALTER TABLE storyboard_frames ADD COLUMN panel_number INTEGER NOT NULL DEFAULT 1"
             ),
             "camera_angle": (
-                "ALTER TABLE storyboard_frames ADD COLUMN camera_angle "
-                "TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE storyboard_frames ADD COLUMN camera_angle TEXT NOT NULL DEFAULT ''"
             ),
             "camera_position": (
-                "ALTER TABLE storyboard_frames ADD COLUMN camera_position "
-                "TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE storyboard_frames ADD COLUMN camera_position TEXT NOT NULL DEFAULT ''"
             ),
             "lens_suggestion": (
-                "ALTER TABLE storyboard_frames ADD COLUMN lens_suggestion "
-                "TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE storyboard_frames ADD COLUMN lens_suggestion TEXT NOT NULL DEFAULT ''"
             ),
             "body_language": (
-                "ALTER TABLE storyboard_frames ADD COLUMN body_language "
-                "TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE storyboard_frames ADD COLUMN body_language TEXT NOT NULL DEFAULT ''"
             ),
             "composition": (
-                "ALTER TABLE storyboard_frames ADD COLUMN composition "
-                "TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE storyboard_frames ADD COLUMN composition TEXT NOT NULL DEFAULT ''"
             ),
             "screen_direction": (
-                "ALTER TABLE storyboard_frames ADD COLUMN screen_direction "
-                "TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE storyboard_frames ADD COLUMN screen_direction TEXT NOT NULL DEFAULT ''"
             ),
             "emotional_purpose": (
                 "ALTER TABLE storyboard_frames ADD COLUMN emotional_purpose "
                 "TEXT NOT NULL DEFAULT ''"
             ),
             "scene_heading": (
-                "ALTER TABLE storyboard_frames ADD COLUMN scene_heading "
-                "TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE storyboard_frames ADD COLUMN scene_heading TEXT NOT NULL DEFAULT ''"
             ),
             "source_shot_text": (
-                "ALTER TABLE storyboard_frames ADD COLUMN source_shot_text "
-                "TEXT NOT NULL DEFAULT ''"
+                "ALTER TABLE storyboard_frames ADD COLUMN source_shot_text TEXT NOT NULL DEFAULT ''"
             ),
             "screenplay_stage_id": (
                 "ALTER TABLE storyboard_frames ADD COLUMN screenplay_stage_id INTEGER"

@@ -46,6 +46,11 @@ def create_approved_project(tmp_path: Path) -> tuple[Database, int]:
     database = Database(tmp_path / "cinema.db")
     workflow = StoryWorkflow(database)
     project_id = workflow.create_project("Storyboard Test", "Original source story")
+    direction = workflow.save_direction(
+        project_id,
+        {"approach_ids": ["visual_storytelling"], "output_language": "Telugu"},
+    )
+    workflow.approve_direction(project_id, int(direction["revision"]))
     workflow.update_stage(
         project_id,
         "04",

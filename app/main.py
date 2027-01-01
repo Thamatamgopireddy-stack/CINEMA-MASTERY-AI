@@ -24,6 +24,11 @@ st.caption("Local story development and filmmaking research")
 
 st.sidebar.header("Workspace")
 st.sidebar.write("Use the pages in the sidebar to work on:")
+st.sidebar.page_link(
+    "pages/8_safe_project_cleanup.py",
+    label="Safe Project Cleanup",
+    icon=":material/delete_sweep:",
+)
 st.sidebar.markdown(
     "- Cinema Academy\n"
     "- Book Library\n"
@@ -33,7 +38,7 @@ st.sidebar.markdown(
 )
 
 project_repository = ProjectRepository(database)
-projects = project_repository.list_all()
+projects = [project for project in project_repository.list_all() if project["status"] != "archived"]
 
 col1, col2 = st.columns([2, 1])
 with col1:

@@ -2,6 +2,7 @@ import json
 
 from src.db import Database
 from src.models import DocumentMetadata, Passage, Project, StoryItem
+from src.reference_images import validate_reference_image
 
 
 class ProjectRepository:
@@ -26,9 +27,10 @@ class ProjectRepository:
 
     def list_all(self) -> list[dict]:
         with self.database.connect() as connection:
-            return [dict(row) for row in connection.execute(
-                "SELECT * FROM projects ORDER BY updated_at DESC"
-            )]
+            return [
+                dict(row)
+                for row in connection.execute("SELECT * FROM projects ORDER BY updated_at DESC")
+            ]
 
     def get(self, project_id: int) -> dict | None:
         with self.database.connect() as connection:
@@ -65,6 +67,73 @@ class ProjectRepository:
                 for row in connection.execute(
                     "SELECT * FROM story_items WHERE project_id = ? ORDER BY id",
                     (project_id,),
+                )
+            ]
+
+
+class ProjectReferenceRepository:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    def add_image(
+        self,
+        project_id: int,
+        file_name: str,
+        media_type: str,
+        sha256: str,
+        category: str,
+        notes: str,
+        image_data: bytes,
+    ) -> int | None:
+        image_details = validate_reference_image(image_data)
+        if image_details["media_type"] != media_type:
+            raise ValueError("Reference image format does not match its media type.")
+        if image_details["sha256"] != sha256:
+            raise ValueError("Reference image checksum does not match its content.")
+        with self.database.connect() as connection:
+            if (
+                connection.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone()
+                is None
+            ):
+                raise KeyError(f"Project {project_id} was not found")
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO project_reference_images(
+                    project_id, file_name, media_type, sha256, category, notes, image_data
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    project_id,
+                    file_name,
+                    media_type,
+                    sha256,
+                    category,
+                    notes,
+                    image_data,
+                ),
+            )
+            return int(cursor.lastrowid) if cursor.rowcount else None
+
+    def list_images(self, project_id: int, query: str = "") -> list[dict]:
+        terms = [term for term in query.strip().split() if term]
+        conditions = ["project_id=?"]
+        values: list[str | int] = [project_id]
+        for term in terms:
+            conditions.append("(file_name LIKE ? OR category LIKE ? OR notes LIKE ?)")
+            pattern = f"%{term}%"
+            values.extend((pattern, pattern, pattern))
+        with self.database.connect() as connection:
+            return [
+                dict(row)
+                for row in connection.execute(
+                    f"""
+                    SELECT id, project_id, file_name, media_type, sha256,
+                           category, notes, image_data, created_at
+                    FROM project_reference_images
+                    WHERE {" AND ".join(conditions)}
+                    ORDER BY created_at DESC, id DESC
+                    """,
+                    values,
                 )
             ]
 
@@ -143,9 +212,10 @@ class DocumentRepository:
 
     def list_documents(self) -> list[dict]:
         with self.database.connect() as connection:
-            return [dict(row) for row in connection.execute(
-                "SELECT * FROM documents ORDER BY created_at DESC"
-            )]
+            return [
+                dict(row)
+                for row in connection.execute("SELECT * FROM documents ORDER BY created_at DESC")
+            ]
 
     def update_processing_status(
         self,
@@ -176,8 +246,7 @@ class DocumentRepository:
         conditions = (
             "("
             + " OR ".join(
-                "(p.text LIKE ? OR p.section_title LIKE ? OR d.title LIKE ?)"
-                for _ in terms
+                "(p.text LIKE ? OR p.section_title LIKE ? OR d.title LIKE ?)" for _ in terms
             )
             + ")"
         )
@@ -212,11 +281,13 @@ class DocumentRepository:
                     JOIN documents d ON d.id = p.document_id
                     WHERE {conditions}{author_clause}{category_clause}
                     ORDER BY (
-                        {" + ".join(
+                        {
+                        " + ".join(
                             "(CASE WHEN p.text LIKE ? OR p.section_title LIKE ? "
                             "OR d.title LIKE ? THEN 1 ELSE 0 END)"
                             for _ in terms
-                        )}
+                        )
+                    }
                     ) DESC, p.document_id, p.passage_number
                     LIMIT ?
                     """,
@@ -322,8 +393,7 @@ class ResearchRepository:
         if not terms:
             return []
         conditions = " AND ".join(
-            "(title LIKE ? OR COALESCE(relevant_passage, '') LIKE ?)"
-            for _ in terms
+            "(title LIKE ? OR COALESCE(relevant_passage, '') LIKE ?)" for _ in terms
         )
         values: list[str] = []
         for term in terms:
@@ -404,4 +474,3 @@ class ResearchRepository:
                 "SELECT * FROM research_reports WHERE id=?", (report_id,)
             ).fetchone()
             return dict(row) if row else None
-

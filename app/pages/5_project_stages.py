@@ -29,10 +29,13 @@ with st.expander("Create movie project", expanded=True):
             st.success(f"Created project {project_id} with 13 structured stages.")
 
 with workflow.database.connect() as connection:
+    include_archived = st.checkbox("Include archived projects", value=False)
+    project_filter = "" if include_archived else "WHERE status <> 'archived'"
     projects = [
         dict(row)
         for row in connection.execute(
-            "SELECT id, title, source_language, status FROM projects ORDER BY id DESC"
+            "SELECT id, title, source_language, status FROM projects "
+            f"{project_filter} ORDER BY id DESC"
         )
     ]
 
@@ -62,23 +65,41 @@ if projects:
         ),
     )
     stage = next(stage for stage in stages if stage["stage_number"] == selected_number)
+    latest_direction = workflow.list_directions(project_id)
+    direction_approved = bool(
+        latest_direction and latest_direction[0]["approval_status"] == "APPROVED"
+    )
+    project_archived = any(
+        project["id"] == project_id and project["status"] == "archived" for project in projects
+    )
+    can_edit = (
+        selected_number != "00"
+        and not project_archived
+        and (selected_number != "04" or direction_approved)
+    )
+    if selected_number == "04" and not direction_approved:
+        st.warning(
+            "Approve a screenplay direction in Raw Story Analysis before editing or "
+            "approving this screenplay. This app does not generate screenplay text."
+        )
+    if project_archived:
+        st.info("This project is archived and read-only. Restore it in Safe Project Cleanup.")
     content = st.text_area(
         "Structured Markdown",
         stage["content_markdown"],
         height=350,
         key=f"stage_{project_id}_{selected_number}",
-        disabled=selected_number == "00",
+        disabled=not can_edit,
     )
     if selected_number == "00":
         st.caption("The original story source is read-only.")
     status = st.selectbox(
         "Approval status",
         ["DRAFT", "NEEDS REVIEW", "APPROVED", "REVISED"],
-        index=["DRAFT", "NEEDS REVIEW", "APPROVED", "REVISED"].index(
-            stage["approval_status"]
-        ),
+        index=["DRAFT", "NEEDS REVIEW", "APPROVED", "REVISED"].index(stage["approval_status"]),
+        disabled=not can_edit,
     )
-    if st.button("Save stage"):
+    if st.button("Save stage", disabled=not can_edit):
         try:
             updated = workflow.update_stage(
                 project_id,
@@ -90,5 +111,16 @@ if projects:
                 f"Saved {updated['stage_name']} with status {updated['approval_status']} "
                 f"(revision {updated['revision']})."
             )
-        except Exception as error:
+        except (KeyError, ValueError) as error:
             st.error(str(error))
+
+    revisions = workflow.get_stage_revisions(project_id, selected_number)
+    with st.expander(f"Revision history ({len(revisions)} saved version(s))"):
+        if not revisions:
+            st.info("No earlier revisions have been recorded for this stage.")
+        for revision in revisions:
+            st.markdown(
+                f"**Revision {revision['revision']} — {revision['approval_status']} — "
+                f"{revision['captured_at']}**"
+            )
+            st.code(revision["content_markdown"], language="markdown")
