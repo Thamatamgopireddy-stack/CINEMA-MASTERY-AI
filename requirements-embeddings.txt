@@ -1,0 +1,3 @@
+# Optional dependencies for custom SentenceTransformer embedding models.
+-r requirements.txt
+sentence-transformers>=3.4,<4
